@@ -38,10 +38,10 @@ docker compose ps
 ### 2. 配置环境变量
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item backend\.env.example backend\.env
 ```
 
-编辑 `.env`，填入 DeepSeek、Embedding、Langfuse 等密钥。
+编辑 `backend\.env`，填入 DeepSeek、Embedding、Langfuse 等密钥。
 
 ### 3. 启动后端
 
