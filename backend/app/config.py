@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     langfuse_host: str = "https://cloud.langfuse.com"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
