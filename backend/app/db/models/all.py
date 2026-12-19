@@ -103,7 +103,7 @@ class Conversation(Base):
 
     conversation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("user.user_id"), unique=True, nullable=False, index=True)
-    status: Mapped[ConversationStatus] = mapped_column(String(32), nullable=False, default=ConversationStatus.AI_ACTIVE)
+    status: Mapped[ConversationStatus] = mapped_column(String(32), nullable=False, default=ConversationStatus.AI_ACTIVE.value)
     last_user_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -120,7 +120,7 @@ class Message(Base):
     sender_type: Mapped[SenderType] = mapped_column(String(16), nullable=False)
     sender_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    msg_type: Mapped[MessageType] = mapped_column(String(16), nullable=False, default=MessageType.TEXT)
+    msg_type: Mapped[MessageType] = mapped_column(String(16), nullable=False, default=MessageType.TEXT.value)
     client_msg_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, nullable=False)
 
@@ -134,7 +134,7 @@ class Ticket(Base):
     order_id: Mapped[str | None] = mapped_column(ForeignKey("order.order_id"), nullable=True)
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    status: Mapped[TicketStatus] = mapped_column(String(16), nullable=False, default=TicketStatus.PENDING)
+    status: Mapped[TicketStatus] = mapped_column(String(16), nullable=False, default=TicketStatus.PENDING.value)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="agent")
     assigned_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.agent_id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, nullable=False)

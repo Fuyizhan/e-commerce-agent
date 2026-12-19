@@ -104,11 +104,11 @@ async def seed() -> None:
         ]
         now = datetime.now(timezone.utc)
         conversations = [
-            Conversation(conversation_id="C001", user_id="U001", status=ConversationStatus.AI_ACTIVE,
+            Conversation(conversation_id="C001", user_id="U001", status=ConversationStatus.AI_ACTIVE.value,
                          last_user_message_at=now, last_active_at=now, created_at=now),
-            Conversation(conversation_id="C002", user_id="U002", status=ConversationStatus.AI_ACTIVE,
+            Conversation(conversation_id="C002", user_id="U002", status=ConversationStatus.AI_ACTIVE.value,
                          last_user_message_at=now, last_active_at=now, created_at=now),
-            Conversation(conversation_id="C003", user_id="U003", status=ConversationStatus.ENDED,
+            Conversation(conversation_id="C003", user_id="U003", status=ConversationStatus.ENDED.value,
                          last_user_message_at=now - timedelta(hours=1),
                          last_active_at=now - timedelta(hours=1),
                          ended_at=now, created_at=now - timedelta(days=1)),
