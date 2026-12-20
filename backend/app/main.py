@@ -24,6 +24,3 @@ app.include_router(chat.router)
 app.include_router(agent.router)
 
 
-@app.get("/health")
-async def health() -> dict:
-    return {"status": "ok", "service": settings.app_name, "version": "0.1.0"}

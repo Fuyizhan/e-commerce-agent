@@ -58,32 +58,6 @@ async def save_message(
     return message
 
 
-async def find_user_message(
-    session: AsyncSession, conversation_id: str, client_msg_id: str
-) -> Message | None:
-    result = await session.execute(
-        select(Message).where(
-            Message.conversation_id == conversation_id,
-            Message.client_msg_id == client_msg_id,
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def find_reply_after(
-    session: AsyncSession, conversation_id: str, after: datetime
-) -> Message | None:
-    result = await session.execute(
-        select(Message)
-        .where(
-            Message.conversation_id == conversation_id,
-            Message.created_at > after,
-        )
-        .order_by(Message.created_at.asc())
-        .limit(1)
-    )
-    return result.scalar_one_or_none()
-
 
 async def list_messages(session: AsyncSession, conversation_id: str) -> list[Message]:
     result = await session.execute(
