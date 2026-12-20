@@ -40,12 +40,17 @@ def test_tool_list_contains_all_8():
     run(body())
 
 
-def test_rag_search_placeholder():
+def test_rag_search(monkeypatch):
+    async def fake_answer(query, sku=None):
+        return {"answered": True, "answer": "测试答案", "chunks": []}
+
     async def body():
+        monkeypatch.setattr("app.agent.tools.rag_service.answer", fake_answer)
         _, _, tools = await _tools("U001")
         result = await tools["rag_search"].ainvoke({"query": "这鞋偏大吗", "sku": "SKU1001"})
         assert result["success"] is True
-        assert result["data"]["answered"] is False
+        assert result["data"]["answered"] is True
+        assert result["data"]["answer"] == "测试答案"
     run(body())
 
 

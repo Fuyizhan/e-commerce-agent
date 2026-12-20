@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AfterSale, Logistics, Order, Product
+from app.rag import service as rag_service
 from app.services import ticket_service, transfer_service
 
 
@@ -14,7 +15,7 @@ def _not_found(message: str = "未查询到相关记录") -> dict:
 
 def build_tools(session: AsyncSession, user_id: str, conversation):
     @tool
-    def rag_search(
+    async def rag_search(
         query: Annotated[str, "一句完整、可独立成立的检索问题；把“这双”“它”等指代补全，不带入对话历史"],
         sku: Annotated[
             Optional[str],
@@ -28,10 +29,8 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
         返回 data.answered 为 true 时，必须以 data.answer 为唯一事实来源，不得添加 answer 之外的事实；
         返回 data.answered 为 false 时，直接转述 data.answer 并询问用户是否需要转人工。
         """
-        return {
-            "success": True,
-            "data": {"answered": False, "answer": "知识库暂未接入，请稍后再试"},
-        }
+        result = await rag_service.answer(query=query, sku=sku)
+        return {"success": True, "data": result}
 
     @tool
     async def query_order(
