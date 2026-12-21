@@ -25,8 +25,11 @@ _INTENT_BY_TOOL = {
 }
 
 
-def derive_intents(messages: list) -> list[str]:
-    """按真实工具调用顺序推导意图列表（多意图全记录，不丢顺序）。"""
-    names = _collect_tool_names(messages)
+def derive_intents_from_names(names: list[str]) -> list[str]:
     intents = [_INTENT_BY_TOOL[name] for name in names if name in _INTENT_BY_TOOL]
     return intents or ["超范围/闲聊"]
+
+
+def derive_intents(messages: list) -> list[str]:
+    """按真实工具调用顺序推导意图列表（多意图全记录，不丢顺序）。"""
+    return derive_intents_from_names(_collect_tool_names(messages))

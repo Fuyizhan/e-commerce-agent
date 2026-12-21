@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncIterator
 
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from app.agent.prompt import SYSTEM_PROMPT
 from app.agent.tools import build_tools
 from app.config import get_settings
 from app.db.models import Conversation
-from app.observability.intent import derive_intents
+from app.observability.intent import derive_intents_from_names
 from app.observability.langfuse import get_callback_handler
 from app.services import conversation_service
 
@@ -25,6 +25,65 @@ def _is_transfer_success(message) -> bool:
         return bool(data.get("success"))
     except (TypeError, json.JSONDecodeError):
         return False
+
+
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(block.get("text", ""))
+        return "".join(parts)
+    return ""
+
+
+async def _stream_events(agent, history_messages: list, config: dict) -> AsyncIterator[dict]:
+    tool_names: list[str] = []
+    seen_call_ids: set[str] = set()
+    reply_parts: list[str] = []
+    terminal: dict | None = None
+
+    async for chunk, _metadata in agent.astream(
+        {"messages": history_messages},
+        stream_mode="messages",
+        config=config,
+    ):
+        if isinstance(chunk, AIMessageChunk):
+            raw_calls = (
+                getattr(chunk, "tool_call_chunks", None)
+                or getattr(chunk, "tool_calls", None)
+                or []
+            )
+            for call in raw_calls:
+                name = call.get("name") if isinstance(call, dict) else getattr(call, "name", None)
+                call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", None)
+                if name:
+                    key = call_id or f"{len(tool_names)}:{name}"
+                    if key not in seen_call_ids:
+                        seen_call_ids.add(key)
+                        tool_names.append(name)
+
+            text = _content_text(getattr(chunk, "content", ""))
+            if text:
+                reply_parts.append(text)
+                yield {"type": "delta", "content": text}
+
+        elif isinstance(chunk, ToolMessage) and _is_transfer_success(chunk):
+            try:
+                terminal = json.loads(chunk.content).get("data") or {}
+            except (TypeError, json.JSONDecodeError):
+                terminal = {}
+            break
+
+    if terminal is not None:
+        intents = derive_intents_from_names(tool_names)
+        yield {"type": "transfer", "data": terminal, "intents": intents}
+    else:
+        intents = derive_intents_from_names(tool_names)
+        final_text = "".join(reply_parts)
+        yield {"type": "summary", "text": final_text, "intents": intents}
 
 
 async def run_agent(
@@ -52,39 +111,53 @@ async def run_agent(
             history_messages.append(AIMessage(content=item.content))
 
     handler = get_callback_handler()
-    config = {}
-    if handler is not None:
-        config = {
-            "callbacks": [handler],
-            "metadata": {
-                "langfuse_session_id": conversation.conversation_id,
-                "langfuse_user_id": user_id,
-                "langfuse_tags": ["v1"],
-            },
-        }
-    result = await agent.ainvoke({"messages": history_messages}, config=config)
-    messages = result.get("messages", [])
-    intents = derive_intents(messages)
+    config = {"callbacks": [handler]} if handler is not None else {}
 
-    terminal: dict | None = None
-    final_text = ""
-    for message in reversed(messages):
-        if _is_transfer_success(message):
-            try:
-                terminal = json.loads(message.content).get("data") or {}
-            except (TypeError, json.JSONDecodeError):
-                terminal = {}
-            break
+    async def emit():
+        if handler is not None:
+            from langfuse import get_client, propagate_attributes
 
-    if terminal is None:
-        for message in reversed(messages):
-            if isinstance(message, AIMessage) and message.content:
-                final_text = message.content
-                break
+            langfuse = get_client()
+            with propagate_attributes(
+                user_id=user_id,
+                session_id=conversation.conversation_id,
+                trace_name="run_agent",
+            ):
+                with langfuse.start_as_current_observation(
+                    name="run_agent",
+                    as_type="agent",
+                    input={
+                        "user_id": user_id,
+                        "conversation_id": conversation.conversation_id,
+                    },
+                ) as span:
+                    async for event in _stream_events(agent, history_messages, config):
+                        if event["type"] == "summary":
+                            intents = event["intents"]
+                            span.update(
+                                metadata={"intents": intents},
+                                output={"intents": intents, "text": event["text"]},
+                            )
+                            yield {"type": "done_text", "text": event["text"], "intents": intents}
+                        elif event["type"] == "transfer":
+                            intents = event.get("intents") or ["转人工"]
+                            span.update(
+                                metadata={"intents": intents},
+                                output={"intents": intents, "status": "WAITING_HUMAN"},
+                            )
+                            yield event
+                        else:
+                            yield event
+        else:
+            async for event in _stream_events(agent, history_messages, config):
+                if event["type"] == "summary":
+                    yield {
+                        "type": "done_text",
+                        "text": event["text"],
+                        "intents": event["intents"],
+                    }
+                else:
+                    yield event
 
-    if terminal is not None:
-        yield {"type": "transfer", "data": terminal}
-    else:
-        if final_text:
-            yield {"type": "delta", "content": final_text}
-        yield {"type": "done_text", "text": final_text, "intents": intents}
+    async for event in emit():
+        yield event

@@ -112,6 +112,9 @@ async def send_message(
                 elif event["type"] == "transfer":
                     system_message_id = event["data"].get("system_message_id")
 
+            if system_message_id is not None:
+                reply_text = ""
+
             if system_message_id is None and reply_text:
                 await conversation_service.save_message(
                     session,
