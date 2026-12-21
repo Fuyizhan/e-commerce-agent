@@ -10,6 +10,8 @@ from app.agent.prompt import SYSTEM_PROMPT
 from app.agent.tools import build_tools
 from app.config import get_settings
 from app.db.models import Conversation
+from app.observability.intent import derive_intents
+from app.observability.langfuse import get_callback_handler
 from app.services import conversation_service
 
 
@@ -49,8 +51,20 @@ async def run_agent(
         elif item.sender_type in ("agent", "human"):
             history_messages.append(AIMessage(content=item.content))
 
-    result = await agent.ainvoke({"messages": history_messages})
+    handler = get_callback_handler()
+    config = {}
+    if handler is not None:
+        config = {
+            "callbacks": [handler],
+            "metadata": {
+                "langfuse_session_id": conversation.conversation_id,
+                "langfuse_user_id": user_id,
+                "langfuse_tags": ["v1"],
+            },
+        }
+    result = await agent.ainvoke({"messages": history_messages}, config=config)
     messages = result.get("messages", [])
+    intents = derive_intents(messages)
 
     terminal: dict | None = None
     final_text = ""
@@ -73,4 +87,4 @@ async def run_agent(
     else:
         if final_text:
             yield {"type": "delta", "content": final_text}
-        yield {"type": "done_text", "text": final_text}
+        yield {"type": "done_text", "text": final_text, "intents": intents}

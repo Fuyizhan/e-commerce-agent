@@ -7,6 +7,7 @@ from pymilvus import (
     RRFRanker,
 )
 
+from langfuse import observe
 from app.config import get_settings
 from app.rag import embeddings
 
@@ -79,6 +80,7 @@ def insert_chunks(rows: list[dict]) -> None:
         client.insert(collection_name=COLLECTION_NAME, data=rows)
 
 
+@observe(as_type="retriever", name="rag_hybrid_retrieve")
 def search(query: str, sku: str | None = None, top_k: int = 4) -> list[dict]:
     """
     混合检索：dense + BM25 sparse + RRF 融合。
