@@ -45,12 +45,16 @@ async def _stream_events(agent, history_messages: list, config: dict) -> AsyncIt
     reply_parts: list[str] = []
     terminal: dict | None = None
 
-    async for chunk, _metadata in agent.astream(
+    async for chunk, metadata in agent.astream(
         {"messages": history_messages},
         stream_mode="messages",
         config=config,
     ):
         if isinstance(chunk, AIMessageChunk):
+            # 只流主 Agent 的 model 节点，过滤 rag_search 等工具内部 LLM 的片段
+            if metadata.get("langgraph_node") != "model":
+                continue
+
             raw_calls = (
                 getattr(chunk, "tool_call_chunks", None)
                 or getattr(chunk, "tool_calls", None)
