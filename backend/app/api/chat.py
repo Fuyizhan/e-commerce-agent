@@ -16,6 +16,7 @@ from app.db.models import User
 from app.schemas.auth import LoginRequest, LoginResponse
 from app.schemas.chat import ConversationStatusOut, MessageOut, MessageRequest
 from app.services import conversation_service
+from app.ws.manager import manager
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -121,6 +122,24 @@ async def send_message(
                 )
 
             await session.commit()
+            if system_message_id is not None:
+                await manager.broadcast_agents(
+                    {"type": "pending_changed", "conversation_id": conversation.conversation_id, "status": conversation.status}
+                )
+                await manager.send_consumer(
+                    user_id,
+                    {
+                        "type": "new_message",
+                        "conversation_id": conversation.conversation_id,
+                        "message": {
+                            "message_id": system_message_id,
+                            "sender_type": "system",
+                            "sender_id": None,
+                            "content": "正在为您转接人工，请稍候",
+                            "msg_type": "system",
+                        },
+                    },
+                )
             yield _sse(
                 "done",
                 {
@@ -198,6 +217,23 @@ async def chat_transfer(
         msg_type=MessageType.SYSTEM,
     )
     await session.commit()
+    await manager.broadcast_agents(
+        {"type": "pending_changed", "conversation_id": conversation.conversation_id, "status": conversation.status}
+    )
+    await manager.send_consumer(
+        user_id,
+        {
+            "type": "new_message",
+            "conversation_id": conversation.conversation_id,
+            "message": {
+                "message_id": system_message.message_id,
+                "sender_type": "system",
+                "sender_id": None,
+                "content": system_message.content,
+                "msg_type": "system",
+            },
+        },
+    )
     return {
         "conversation_status": conversation.status,
         "system_message_id": system_message.message_id,
