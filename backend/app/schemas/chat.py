@@ -6,6 +6,7 @@ from pydantic import BaseModel
 class MessageRequest(BaseModel):
     content: str
     client_msg_id: str
+    case_id: str | None = None
 
 
 class MessageOut(BaseModel):

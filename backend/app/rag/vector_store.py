@@ -90,10 +90,7 @@ def search(query: str, sku: str | None = None, top_k: int = 4) -> list[dict]:
     client = _client()
     query_embedding = embeddings.embed_text(query)
 
-    filter_expr = ""
-    if sku:
-        # 商品知识按 SKU 过滤，同时保留全局政策/FAQ（related_sku 为空）
-        filter_expr = f'related_sku == "{sku}" or related_sku == ""'
+    filter_expr = f'related_sku == "{sku}"' if sku else ""
 
     dense_req = AnnSearchRequest(
         data=[query_embedding],
@@ -134,7 +131,7 @@ def search(query: str, sku: str | None = None, top_k: int = 4) -> list[dict]:
 
 
 def list_chunks(limit: int = 100, offset: int = 0) -> list[dict]:
-    
+
     ensure_knowledge_collection()
     client = _client()
     return client.query(

@@ -24,12 +24,44 @@ _INTENT_BY_TOOL = {
     "list_user_orders": "订单列表查询",
 }
 
+_CLARIFY_MARKERS = (
+    "请提供订单号",
+    "请提供商品SKU",
+    "请提供商品 SKU",
+    "请提供具体",
+    "请提供",
+    "方便提供",
+    "请告诉我",
+    "请问您说的是",
+    "请问您问的是",
+    "请问是哪",
+    "哪一笔订单",
+    "哪双鞋",
+    "哪个订单",
+    "哪一款",
+    "请确认",
+)
 
-def derive_intents_from_names(names: list[str]) -> list[str]:
+
+def _looks_like_clarification(text: str) -> bool:
+    if not text:
+        return False
+    return any(marker in text for marker in _CLARIFY_MARKERS)
+
+
+def derive_intents_from_names(names: list[str], final_text: str = "") -> list[str]:
     intents = [_INTENT_BY_TOOL[name] for name in names if name in _INTENT_BY_TOOL]
-    return intents or ["超范围/闲聊"]
+    if intents:
+        return intents
+    return ["追问"] if _looks_like_clarification(final_text) else ["超范围/闲聊"]
 
 
 def derive_intents(messages: list) -> list[str]:
     """按真实工具调用顺序推导意图列表（多意图全记录，不丢顺序）。"""
-    return derive_intents_from_names(_collect_tool_names(messages))
+    names = _collect_tool_names(messages)
+    final_text = ""
+    for message in reversed(messages):
+        if isinstance(message, AIMessage) and message.content:
+            final_text = str(message.content)
+            break
+    return derive_intents_from_names(names, final_text)

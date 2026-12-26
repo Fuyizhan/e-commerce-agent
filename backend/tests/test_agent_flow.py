@@ -63,12 +63,12 @@ async def _set_status(user_id, status, *, last_active_at=None, assigned_agent_id
         await session.commit()
 
 
-async def fake_reply(session, conversation, user_id):
+async def fake_reply(session, conversation, user_id, **kwargs):
     yield {"type": "delta", "content": "测试回复"}
     yield {"type": "done_text", "text": "测试回复"}
 
 
-async def fake_ticket(session, conversation, user_id):
+async def fake_ticket(session, conversation, user_id, **kwargs):
     created = await ticket_service.create_or_reuse(
         session,
         user_id=user_id,
@@ -82,7 +82,7 @@ async def fake_ticket(session, conversation, user_id):
     yield {"type": "done_text", "text": text}
 
 
-async def fake_transfer(session, conversation, user_id):
+async def fake_transfer(session, conversation, user_id, **kwargs):
     conversation.status = ConversationStatus.WAITING_HUMAN.value
     conversation.assigned_agent_id = None
     system_message = await conversation_service.save_message(

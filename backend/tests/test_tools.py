@@ -113,7 +113,7 @@ def test_query_after_sale_success():
 def test_query_after_sale_empty():
     async def body():
         _, _, tools = await _tools("U001")
-        result = await tools["query_after_sale"].ainvoke({"order_id": "ORD1001"})
+        result = await tools["query_after_sale"].ainvoke({"order_id": "ORD1007"})
         assert result["success"] is True
         assert result["data"]["after_sales"] == []
     run(body())
@@ -124,7 +124,7 @@ def test_list_user_orders():
         _, _, tools = await _tools("U001")
         result = await tools["list_user_orders"].ainvoke({})
         assert result["success"] is True
-        assert result["data"]["total"] == 2
+        assert result["data"]["total"] == 3
     run(body())
 
 

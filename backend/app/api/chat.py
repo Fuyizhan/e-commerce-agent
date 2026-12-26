@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,12 +14,15 @@ from app.core.security import create_access_token, verify_password
 from app.db import get_session
 from app.db.enums import ConversationStatus, MessageType, SenderType
 from app.db.models import User
+from app.observability.langfuse import create_business_trace_id
+from app.observability.trace_context import trace_id_var
 from app.schemas.auth import LoginRequest, LoginResponse
 from app.schemas.chat import ConversationStatusOut, MessageOut, MessageRequest
 from app.services import conversation_service
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+logger = logging.getLogger(__name__)
 
 _WAITING_REPLY = "人工客服接入后为您统一处理，请稍候。"
 
@@ -49,7 +53,6 @@ async def send_message(
 
     async def gen():
         async with redis.lock(lock_name, timeout=30, blocking_timeout=5):
-
             now = datetime.now(timezone.utc)
             user_message = await conversation_service.save_message(
                 session,
@@ -62,95 +65,114 @@ async def send_message(
             )
             conversation_service.touch_user_activity(conversation, now)
 
-            yield _sse(
-                "start",
-                {"message_id": user_message.message_id, "conversation_id": conversation.conversation_id},
+            trace_id = create_business_trace_id(user_message.message_id)
+            trace_token = trace_id_var.set(trace_id)
+            logger.info(
+                "C2 message saved conversation_id=%s message_id=%s",
+                conversation.conversation_id,
+                user_message.message_id,
             )
-
-            reply_text: str = ""
-            system_message_id: str | None = None
-
-            if conversation.status == ConversationStatus.WAITING_HUMAN.value:
-                reply_text = _WAITING_REPLY
-                await conversation_service.save_message(
-                    session,
-                    conversation_id=conversation.conversation_id,
-                    sender_type=SenderType.AGENT,
-                    content=reply_text,
-                    msg_type=MessageType.TEXT,
-                )
-                await session.commit()
+            try:
                 yield _sse(
-                    "done",
-                    {
-                        "reply_text": reply_text,
-                        "conversation_status": conversation.status,
-                        "system_message_id": None,
-                    },
-                )
-                return
-
-            if conversation.status == ConversationStatus.HUMAN_ACTIVE.value:
-                await session.commit()
-                yield _sse(
-                    "done",
-                    {
-                        "reply_text": None,
-                        "conversation_status": conversation.status,
-                        "system_message_id": None,
-                    },
-                )
-                return
-
-            if conversation.status == ConversationStatus.ENDED.value:
-                conversation_service.revive_if_ended(conversation, now)
-
-            async for event in run_agent(session, conversation, user_id):
-                if event["type"] == "delta":
-                    reply_text += event["content"]
-                    yield _sse("delta", {"content": event["content"]})
-                elif event["type"] == "transfer":
-                    system_message_id = event["data"].get("system_message_id")
-
-            if system_message_id is not None:
-                reply_text = ""
-
-            if system_message_id is None and reply_text:
-                await conversation_service.save_message(
-                    session,
-                    conversation_id=conversation.conversation_id,
-                    sender_type=SenderType.AGENT,
-                    content=reply_text,
-                    msg_type=MessageType.TEXT,
+                    "start",
+                    {"message_id": user_message.message_id, "conversation_id": conversation.conversation_id},
                 )
 
-            await session.commit()
-            if system_message_id is not None:
-                await manager.broadcast_agents(
-                    {"type": "pending_changed", "conversation_id": conversation.conversation_id, "status": conversation.status}
-                )
-                await manager.send_consumer(
-                    user_id,
-                    {
-                        "type": "new_message",
-                        "conversation_id": conversation.conversation_id,
-                        "message": {
-                            "message_id": system_message_id,
-                            "sender_type": "system",
-                            "sender_id": None,
-                            "content": "正在为您转接人工，请稍候",
-                            "msg_type": "system",
+                reply_text: str = ""
+                system_message_id: str | None = None
+
+                if conversation.status == ConversationStatus.WAITING_HUMAN.value:
+                    reply_text = _WAITING_REPLY
+                    await conversation_service.save_message(
+                        session,
+                        conversation_id=conversation.conversation_id,
+                        sender_type=SenderType.AGENT,
+                        content=reply_text,
+                        msg_type=MessageType.TEXT,
+                    )
+                    await session.commit()
+                    logger.info("C2 completed status=%s", conversation.status)
+                    yield _sse(
+                        "done",
+                        {
+                            "reply_text": reply_text,
+                            "conversation_status": conversation.status,
+                            "system_message_id": None,
                         },
+                    )
+                    return
+
+                if conversation.status == ConversationStatus.HUMAN_ACTIVE.value:
+                    await session.commit()
+                    logger.info("C2 completed status=%s", conversation.status)
+                    yield _sse(
+                        "done",
+                        {
+                            "reply_text": None,
+                            "conversation_status": conversation.status,
+                            "system_message_id": None,
+                        },
+                    )
+                    return
+
+                if conversation.status == ConversationStatus.ENDED.value:
+                    conversation_service.revive_if_ended(conversation, now)
+
+                async for event in run_agent(
+                    session,
+                    conversation,
+                    user_id,
+                    trace_id=trace_id,
+                    case_id=body.case_id,
+                ):
+                    if event["type"] == "delta":
+                        reply_text += event["content"]
+                        yield _sse("delta", {"content": event["content"]})
+                    elif event["type"] == "transfer":
+                        system_message_id = event["data"].get("system_message_id")
+
+                if system_message_id is not None:
+                    reply_text = ""
+
+                if system_message_id is None and reply_text:
+                    await conversation_service.save_message(
+                        session,
+                        conversation_id=conversation.conversation_id,
+                        sender_type=SenderType.AGENT,
+                        content=reply_text,
+                        msg_type=MessageType.TEXT,
+                    )
+
+                await session.commit()
+                if system_message_id is not None:
+                    await manager.broadcast_agents(
+                        {"type": "pending_changed", "conversation_id": conversation.conversation_id, "status": conversation.status}
+                    )
+                    await manager.send_consumer(
+                        user_id,
+                        {
+                            "type": "new_message",
+                            "conversation_id": conversation.conversation_id,
+                            "message": {
+                                "message_id": system_message_id,
+                                "sender_type": "system",
+                                "sender_id": None,
+                                "content": "正在为您转接人工，请稍候",
+                                "msg_type": "system",
+                            },
+                        },
+                    )
+                logger.info("C2 completed status=%s", conversation.status)
+                yield _sse(
+                    "done",
+                    {
+                        "reply_text": reply_text or None,
+                        "conversation_status": conversation.status,
+                        "system_message_id": system_message_id,
                     },
                 )
-            yield _sse(
-                "done",
-                {
-                    "reply_text": reply_text or None,
-                    "conversation_status": conversation.status,
-                    "system_message_id": system_message_id,
-                },
-            )
+            finally:
+                trace_id_var.reset(trace_token)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 

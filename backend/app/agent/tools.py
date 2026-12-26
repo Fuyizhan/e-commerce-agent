@@ -22,9 +22,9 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
             "商品SKU，如 SKU1001。问偏码/科技/适用场景时必传该商品的 sku；问售后政策时不传；上下文拿不到 SKU 时先向用户确认，不要猜",
         ] = None,
     ) -> dict:
-        """回答需要解释、说明、建议类的问题，如“这鞋偏大吗”“适合什么打法”“怎么退货”“运费险怎么赔”“七天无理由怎么算”。
+        """当问题需要依据店铺知识、政策、FAQ 来解释或判断时调用：包括政策规则、申请条件、办理流程、是否可申请，以及商品偏码、科技、适用场景等。例如“怎么换货”“没发货能不能仅退款”“运费险怎么赔”“七天无理由怎么算”。
 
-        只用于需要解释的开放式问题；价格、库存、尺码有无这类精确事实走 query_product。
+        价格、库存、尺码有无这类精确事实走 query_product，不要用本工具。
 
         返回 data.answered 为 true 时，必须以 data.answer 为唯一事实来源，不得添加 answer 之外的事实；
         返回 data.answered 为 false 时，直接转述 data.answer 并询问用户是否需要转人工。
@@ -38,7 +38,8 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
     ) -> dict:
         """按订单号查询订单信息：订单状态、商品、尺码、金额、下单时间。
 
-        用户问“我的订单状态是什么”“订单多少钱”“买了什么”且有订单号时调用。
+        用户问“我的订单状态是什么”“订单多少钱”“买了什么”时调用。
+        缺少 order_id 且上下文无法确定时，先调用 list_user_orders 并向用户确认订单，不要直接索要订单号。
         查物流进度用 query_logistics，查售后进度用 query_after_sale，不要用本工具。
         """
         result = await session.execute(
@@ -66,7 +67,8 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
     ) -> dict:
         """按订单号查询物流进度：承运商、当前节点、轨迹、预计送达时间。
 
-        用户问“快递到哪了”“怎么还没到”“物流进度”且有订单号时调用。
+        用户问“快递到哪了”“怎么还没到”“物流进度”时调用。
+        缺少 order_id 且上下文无法确定时，先调用 list_user_orders 并向用户确认订单，不要直接索要订单号；即使只有一个订单也要确认。
         查订单金额或商品明细用 query_order，不要用本工具。
         """
         result = await session.execute(
@@ -99,7 +101,7 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
 
         用户问“多少钱”“还有货吗”“有42码吗”时调用。
         偏码、缓震科技、适用打法这类需要解释的问题走 rag_search，不要用本工具。
-        用户已购买但不知道 SKU 时先用 list_user_orders 取；未购买且不知道 SKU 时先向用户确认型号，不要猜。
+        用户已购买但不知道 SKU 时先用 list_user_orders 取；未购买且不知道 SKU 时向用户确认具体 SKU，不要凭商品名称猜测。
         """
         result = await session.execute(select(Product).where(Product.sku_id == sku))
         product = result.scalar_one_or_none()
@@ -126,6 +128,7 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
         """按订单号查询已有售后单的进度：类型、状态、退款金额、进度说明。
 
         用户问“我的退货处理到哪了”“退款到账了吗”时调用。
+        缺少 order_id 且上下文无法确定时，先调用 list_user_orders 并向用户确认订单，不要直接索要订单号。
         只查已有售后单；申请退货、换货、仅退款走 create_ticket，不要用本工具。
         """
         result = await session.execute(
@@ -149,7 +152,7 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
     async def list_user_orders() -> dict:
         """列出当前登录用户的订单（订单号、SKU、商品名、尺码、状态、时间）。
 
-        用户没给订单号或 SKU、需要先定位是哪个订单时调用；返回的 SKU 可直接用于 query_product。
+        查询类诉求缺少 order_id，或缺 SKU 且可能是已购商品时调用。返回后把订单号 + 商品名（多单可附下单时间）展示给用户并追问确认；即使只有一个订单也要确认，不要自行认定。返回的 SKU 可用于 query_product。
         """
         result = await session.execute(
             select(Order).where(Order.user_id == user_id).order_by(Order.create_time.desc())
@@ -187,9 +190,11 @@ def build_tools(session: AsyncSession, user_id: str, conversation):
         description: Annotated[str, "用户诉求的简要描述，含关键事实，如“下单3天未发货，要求今天发出”"],
         order_id: Annotated[Optional[str], "关联订单号，如 ORD1001；用户未提供时留空"] = None,
     ) -> dict:
-        """当用户诉求需要后台人工处理时创建工单。
+        """当用户表达自身订单需要办理退换、催办、修改、取消等诉求，或明确要求提交后台处理时创建工单。
 
         普通写操作（催发货、催物流、改地址、改订单信息、取消订单、退货、换货、仅退款、质量问题、少件、错发、漏发）调用本工具，不要调 transfer_human。
+        如果用户只是咨询通用政策、申请条件或办理流程（如“怎么申请/需要什么条件”），不要调用本工具，先用 rag_search；用户表达“不想要了/要退/要换/帮我催/帮我改/帮我取消”等自身办理诉求时，直接调用本工具，不要只解释政策或反问是否登记。
+        工单类型按用户核心问题选择：售后催办选对应售后类型（如少件），不要泛化成催物流。
 
         创建成功后向用户说明已受理并给出工单号；未创建成功前不要承诺处理时限。
         """

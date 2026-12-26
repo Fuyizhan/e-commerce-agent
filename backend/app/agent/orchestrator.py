@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import AsyncIterator
 
 from langchain.agents import create_agent
@@ -13,6 +14,8 @@ from app.db.models import Conversation
 from app.observability.intent import derive_intents_from_names
 from app.observability.langfuse import get_callback_handler
 from app.services import conversation_service
+
+logger = logging.getLogger(__name__)
 
 
 def _is_transfer_success(message) -> bool:
@@ -81,12 +84,11 @@ async def _stream_events(agent, history_messages: list, config: dict) -> AsyncIt
                 terminal = {}
             break
 
+    final_text = "".join(reply_parts)
+    intents = derive_intents_from_names(tool_names, final_text)
     if terminal is not None:
-        intents = derive_intents_from_names(tool_names)
         yield {"type": "transfer", "data": terminal, "intents": intents}
     else:
-        intents = derive_intents_from_names(tool_names)
-        final_text = "".join(reply_parts)
         yield {"type": "summary", "text": final_text, "intents": intents}
 
 
@@ -94,6 +96,8 @@ async def run_agent(
     session: AsyncSession,
     conversation: Conversation,
     user_id: str,
+    trace_id: str | None = None,
+    case_id: str | None = None,
 ) -> AsyncIterator[dict]:
     settings = get_settings()
     llm = ChatOpenAI(
@@ -122,10 +126,14 @@ async def run_agent(
             from langfuse import get_client, propagate_attributes
 
             langfuse = get_client()
+            trace_metadata = {"case_id": case_id} if case_id else {}
+            trace_context = {"trace_id": trace_id} if trace_id else None
+            logger.info("run_agent start conversation_id=%s", conversation.conversation_id)
             with propagate_attributes(
                 user_id=user_id,
                 session_id=conversation.conversation_id,
                 trace_name="run_agent",
+                metadata=trace_metadata,
             ):
                 with langfuse.start_as_current_observation(
                     name="run_agent",
@@ -134,6 +142,7 @@ async def run_agent(
                         "user_id": user_id,
                         "conversation_id": conversation.conversation_id,
                     },
+                    trace_context=trace_context,
                 ) as span:
                     async for event in _stream_events(agent, history_messages, config):
                         if event["type"] == "summary":
@@ -142,6 +151,7 @@ async def run_agent(
                                 metadata={"intents": intents},
                                 output={"intents": intents, "text": event["text"]},
                             )
+                            logger.info("run_agent complete intents=%s", intents)
                             yield {"type": "done_text", "text": event["text"], "intents": intents}
                         elif event["type"] == "transfer":
                             intents = event.get("intents") or ["转人工"]
@@ -149,6 +159,7 @@ async def run_agent(
                                 metadata={"intents": intents},
                                 output={"intents": intents, "status": "WAITING_HUMAN"},
                             )
+                            logger.info("run_agent transfer intents=%s", intents)
                             yield event
                         else:
                             yield event

@@ -1,8 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-
-
 from app.core.security import hash_password
 from app.db import async_session_factory
 from app.db.enums import ConversationStatus
@@ -19,7 +17,10 @@ def _dt(days_ago: int, hour: int = 12) -> datetime:
 async def seed() -> None:
     async with async_session_factory() as session:
         if (await session.get(User, "U001")) is not None:
-            print("seed already applied, skip")
+            # 已有 seed —— 检查新数据，缺则补插（增量幂等）
+            await _seed_increment(session)
+            await session.commit()
+            print("seed already applied, increment checked")
             return
 
         users = [
@@ -127,8 +128,89 @@ async def seed() -> None:
         await session.flush()
 
         session.add_all(conversations)
+        await session.flush()
+
+        # 首次插入完，也把增量数据一起插（避免首次 seed 后新数据缺）
+        await _seed_increment(session)
         await session.commit()
         print("seed applied")
+
+
+async def _seed_increment(session) -> None:
+    """增量补数据（幂等）：每条查不到才插。加新数据就加在这里。"""
+
+    # ---- 新用户 U004（无订单用户，测“订单列表为空”）----
+    if (await session.get(User, "U004")) is None:
+        session.add(User(user_id="U004", nickname="赵六", account="zhaoliu",
+                         password=hash_password(_DEFAULT_PASSWORD)))
+
+    # ---- 新商品：低库存 / 下架 ----
+    if (await session.get(Product, "SKU1006")) is None:
+        session.add(Product(
+            sku_id="SKU1006", product_name="疾影篮球鞋", brand="BALLER", colorway="黑白",
+            price=899.00, stock=2, size_list=["40", "41", "42", "43", "44"],
+            fit_desc="偏大半码", tech_desc="缓震中底，轻量实战", status="在售",
+        ))
+    if (await session.get(Product, "SKU1007")) is None:
+        session.add(Product(
+            sku_id="SKU1007", product_name="旧款篮球鞋", brand="BALLER", colorway="灰",
+            price=599.00, stock=0, size_list=["40", "41", "42", "43"],
+            fit_desc="标准码", tech_desc="经典款", status="下架",
+        ))
+
+    # ---- 新订单：已发货（配派送中物流）----
+    if (await session.get(Order, "ORD1007")) is None:
+        session.add(Order(
+            order_id="ORD1007", user_id="U001", sku_id="SKU1001", product_name="锋速篮球鞋",
+            size="42", amount=899.00, order_status="已发货",
+            create_time=_dt(2, 10), pay_time=_dt(2, 10), ship_time=_dt(3, 9),
+            receiver_address="广东省广州市天河区",
+        ))
+
+    # ---- 新物流：派送中（关联 ORD1007）----
+    if (await session.get(Logistics, "LOG1005")) is None:
+        session.add(Logistics(
+            tracking_no="LOG1005", order_id="ORD1007", carrier="顺丰速运",
+            logistics_status="派送中", current_node="广州派送中",
+            trace=[
+                {"time": "2026-12-03 09:00", "node": "已揽收"},
+                {"time": "2026-12-04 08:00", "node": "广州转运中心"},
+                {"time": "2026-12-05 09:00", "node": "派送中"},
+            ],
+            estimated_delivery=_dt(8, 18),
+        ))
+
+    # ---- 新售后：换货 / 仅退款 / 已完成 / 已拒绝 ----
+    # AS1004：换货，关联 ORD1001（U001，已发货）
+    if (await session.get(AfterSale, "AS1004")) is None:
+        session.add(AfterSale(
+            after_sale_id="AS1004", order_id="ORD1001", user_id="U001", type="换货",
+            reason="尺码偏大想换小一码", apply_time=_dt(2, 11),
+            as_status="换货中", refund_amount=None, refund_progress="换货申请已通过，等待寄回",
+        ))
+    # AS1005：仅退款，关联 ORD1004（U002，待发货）——避免和 AS1002 同订单冲突
+    if (await session.get(AfterSale, "AS1005")) is None:
+        session.add(AfterSale(
+            after_sale_id="AS1005", order_id="ORD1004", user_id="U002", type="仅退款",
+            reason="未发货仅退款", apply_time=_dt(3, 10),
+            as_status="退款中", refund_amount=999.00, refund_progress="仅退款审核通过，退款处理中",
+        ))
+    # AS1006：退货退款（已完成），关联 ORD1006（U003，已发货）——避免和 AS1001 同订单
+    if (await session.get(AfterSale, "AS1006")) is None:
+        session.add(AfterSale(
+            after_sale_id="AS1006", order_id="ORD1006", user_id="U003", type="退货退款",
+            reason="不满意退货", apply_time=_dt(8, 10),
+            as_status="已完成", refund_amount=899.00, refund_progress="已退款完成",
+        ))
+    # AS1007：换货（已拒绝），关联 ORD1004（U002）——但 ORD1004 已有 AS1005，避免同订单重复
+    if (await session.get(AfterSale, "AS1007")) is None:
+        session.add(AfterSale(
+            after_sale_id="AS1007", order_id="ORD1003", user_id="U002", type="换货",
+            reason="颜色不喜欢", apply_time=_dt(1, 10),
+            as_status="已拒绝", refund_amount=None, refund_progress="换货申请已拒绝（超过换货期）",
+        ))
+
+    await session.flush()
 
 
 def main() -> None:

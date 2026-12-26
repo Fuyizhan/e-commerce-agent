@@ -31,3 +31,6 @@ postgres_data/
 redis_data/
 milvus_data/
 *.log
+
+# Eval artifacts
+backend/app/eval/results/

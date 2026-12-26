@@ -6,8 +6,10 @@ from fastapi import FastAPI
 from app.api import agent, chat, dashboard, mock as mock_api
 from app.ws.routes import router as ws_router
 from app.config import get_settings
+from app.observability.trace_context import setup_logging
 from app.services.timeout_service import run_timeout_loop
 
+setup_logging()
 settings = get_settings()
 
 
